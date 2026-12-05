@@ -1,0 +1,10 @@
+{
+  "name": "count_divisors",
+  "tests": [
+    { "input": 1, "expected": 1 },
+    { "input": 12, "expected": 6 },
+    { "input": 13, "expected": 2 },
+    { "input": 36, "expected": 9 },
+    { "input": 100, "expected": 9 }
+  ]
+}

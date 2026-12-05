@@ -1,68 +1,88 @@
 const express = require('express');
-const cors = require('cors');
+const cors = require("cors");
 const session = require('express-session');
 
-require('dotenv').config();
+require("dotenv").config();
+
+if (!process.env.SESSION_SECRET) {
+  throw new Error("SESSION_SECRET is not set");
+}
+
+const isProduction = process.env.NODE_ENV === 'production';
+const clientOrigins = (process.env.CLIENT_ORIGIN || "http://localhost:3000")
+  .split(',')
+  .map(o => o.trim())
+  .filter(Boolean);
 
 const app = express();
 
-const corsOptions = {
-  origin: [
-    'http://localhost:3000',
-    'http://localhost:3001',
-    'https://kodometria.sk',
-    'https://www.kodometria.sk',
-  ],
-  credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
-};
+if (isProduction) {
+  app.set('trust proxy', 1);
+}
 
-app.use(cors(corsOptions));
-app.use(express.json());
+app.use(cors({
+  origin: clientOrigins,
+  methods: ["GET", "POST", "PUT", "DELETE"],
+  credentials: true
+}));
 
 app.use(
   session({
-    key: 'user',
+    name: "sbc.sid",
     secret: process.env.SESSION_SECRET,
     resave: false,
     saveUninitialized: false,
     cookie: {
       httpOnly: true,
-      maxAge: 24 * 60 * 60 * 1000,
       sameSite: 'lax',
-      secure: false,
-    },
+      secure: process.env.COOKIE_SECURE ? process.env.COOKIE_SECURE === 'true' : isProduction,
+      maxAge: 24 * 60 * 60 * 1000
+    }
   })
 );
 
-/* Backend main page */
-app.get('/', (req, res) => {
-  return res.json('Backend server');
+const biometricsRouter = require('./routes/biometricsRouter');
+app.use('/biometrics', biometricsRouter);
+
+app.use(express.json({ limit: '200kb' }));
+
+app.get("/", (req, res) => {
+  return res.json("Backend server");
 });
 
-/* Routes */
-const registerRouter = require('./routes/registerRouter');
-app.use('/register', registerRouter);
+app.use('/register', require('./routes/registerRouter'));
+app.use('/auth', require('./routes/authRouter'));
+app.use('/problem', require('./routes/problemRouter'));
+app.use('/code', require('./routes/codeRouter'));
+app.use('/reset-password', require('./routes/resetPasswordRouter'));
+app.use('/supervision', require('./routes/supervisionRouter'));
+app.use('/admin', require('./routes/adminRouter'));
 
-const authRouter = require('./routes/authRouter');
-app.use('/auth', authRouter);
+app.use((err, req, res, next) => {
+  if (err.type === 'entity.too.large') {
+    return res.status(413).json({ message: "Request is too large" });
+  }
+  if (err.type === 'entity.parse.failed') {
+    return res.status(400).json({ message: "Invalid JSON" });
+  }
+  console.error("Unhandled error:", err);
+  if (res.headersSent) return next(err);
+  res.status(500).json({ message: "Internal server error" });
+});
 
-const problemRouter = require('./routes/problemRouter');
-app.use('/problem', problemRouter);
+if (!process.env.NODE_TEST_CONTEXT) {
+  const db = require('./db');
+  const { startWorker } = require('./biometrics/worker');
+  db.getConnection((err, connection) => {
+    if (err) {
+      console.error("Typing sample worker not started:", err);
+      return;
+    }
+    connection.release();
+    startWorker();
+  });
+}
 
-const codeRouter = require('./routes/codeRouter');
-app.use('/code', codeRouter);
-
-const resetPasswordRouter = require('./routes/resetPasswordRouter');
-app.use('/reset-password', resetPasswordRouter);
-
-const adminRouter = require('./routes/adminRouter');
-app.use('/admin', adminRouter);
-
-/* Application port */
-const PORT = process.env.PORT || 1234;
-
-app.listen(PORT, () => {
-  console.log('Backend is on port ' + PORT);
+app.listen(process.env.PORT, () => {
+  console.log("Backend is on port " + process.env.PORT);
 });

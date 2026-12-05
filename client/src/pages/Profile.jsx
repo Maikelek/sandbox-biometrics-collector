@@ -1,249 +1,188 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
-  Box,
-  Card,
-  Typography,
-  Divider,
-  Avatar,
-  Chip,
-  Stack,
-  useTheme,
-  Container,
-  Paper,
+    Button,
+    Alert,
+    Box,
+    Card,
+    Typography,
+    Divider,
+    Avatar,
+    Chip,
+    Stack,
+    Container,
 } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import { useTranslation } from 'react-i18next';
-import {
-  Verified,
-  Cancel,
-  Email,
-  AdminPanelSettings,
-  PersonOutline,
-} from '@mui/icons-material';
-
+import { Verified, Cancel, Email, AdminPanelSettings, Person, Fingerprint, VerifiedUser } from '@mui/icons-material';
 import NavBar from '../components/NavBar';
-import { useUser } from '../context/UserContext';
+import { useUser } from "../context/UserContext";
+import api from '../api';
+
+const ProfileRow = ({ icon, label, children }) => (
+    <Stack
+        direction={{ xs: 'column', sm: 'row' }}
+        alignItems={{ xs: 'flex-start', sm: 'center' }}
+        justifyContent="space-between"
+        spacing={{ xs: 1, sm: 2 }}
+        sx={{ py: 2 }}
+    >
+        <Stack direction="row" alignItems="center" spacing={1.5} sx={{ color: 'text.secondary' }}>
+            {icon}
+            <Typography variant="body2" fontWeight={500} color="text.secondary">{label}</Typography>
+        </Stack>
+        <Stack direction="row" alignItems="center" spacing={1} flexWrap="wrap" useFlexGap>
+            {children}
+        </Stack>
+    </Stack>
+);
 
 const Profile = () => {
-  const { t } = useTranslation();
-  const { user } = useUser();
-  const theme = useTheme();
+    const { t } = useTranslation();
+    const { user, setUser } = useUser();
+    const [savingConsent, setSavingConsent] = useState(false);
+    const [consentError, setConsentError] = useState('');
 
-  const isDarkMode = theme.palette.mode === 'dark';
+    const handleConsentChange = async () => {
+        const nextConsent = !user.consent;
+        if (!nextConsent && !window.confirm(t('consent-withdraw-confirm'))) return;
 
-  const normalizedUser = {
-    name: user?.name || user?.user_name || 'User',
-    email: user?.email || user?.user_email || '',
-    isAdmin: Number(user?.isAdmin ?? user?.user_isAdmin ?? 0),
-    consent: Number(user?.consent ?? user?.user_consent ?? 0),
-    isValid: Number(user?.isValid ?? user?.user_isValid ?? 0),
-  };
+        setSavingConsent(true);
+        setConsentError('');
+        try {
+            const res = await api.put('/auth/consent', { consent: nextConsent });
+            setUser(res.data.user);
+        } catch (err) {
+            console.error('Error updating consent:', err);
+            setConsentError(t('server-error'));
+        } finally {
+            setSavingConsent(false);
+        }
+    };
 
-  const cardSx = {
-    borderRadius: 3,
-    backgroundColor: isDarkMode ? '#171a22' : '#ffffff',
-    border: `1px solid ${isDarkMode ? alpha('#ffffff', 0.1) : '#e5e7eb'}`,
-    boxShadow: isDarkMode
-      ? '0 24px 70px rgba(0,0,0,0.32)'
-      : '0 24px 70px rgba(15,23,42,0.12)',
-  };
-
-  if (!user) {
-    return (
-      <Box
-        sx={{
-          minHeight: '100vh',
-          backgroundColor: isDarkMode ? '#0f1117' : '#f6f7fb',
-        }}
-      >
-        <NavBar />
-
-        <Container
-          maxWidth="sm"
-          sx={{
-            minHeight: 'calc(100vh - 68px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-        >
-          <Paper
-            elevation={0}
-            sx={{
-              p: 4,
-              textAlign: 'center',
-              ...cardSx,
-            }}
-          >
-            <Typography variant="h5" color="error" sx={{ fontWeight: 700 }}>
-              {t('user-not-found')}
-            </Typography>
-          </Paper>
-        </Container>
-      </Box>
-    );
-  }
-
-  return (
-    <Box
-      sx={{
-        minHeight: '100vh',
-        background: isDarkMode
-          ? `
-            radial-gradient(circle at 20% 20%, ${alpha(theme.palette.primary.main, 0.18)} 0, transparent 32%),
-            radial-gradient(circle at 80% 30%, ${alpha(theme.palette.primary.main, 0.1)} 0, transparent 28%),
-            #0f1117
-          `
-          : `
-            radial-gradient(circle at 20% 20%, ${alpha(theme.palette.primary.main, 0.14)} 0, transparent 32%),
-            radial-gradient(circle at 80% 30%, ${alpha(theme.palette.primary.main, 0.08)} 0, transparent 28%),
-            #f6f7fb
-          `,
-      }}
-    >
-      <NavBar />
-
-      <Container
-        component="main"
-        maxWidth="md"
-        sx={{
-          minHeight: 'calc(100vh - 68px)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          py: { xs: 4, md: 8 },
-        }}
-      >
-        <Card
-          elevation={0}
-          sx={{
-            ...cardSx,
-            width: '100%',
-            p: { xs: 3, md: 5 },
-          }}
-        >
-          <Stack
-            direction={{ xs: 'column', md: 'row' }}
-            spacing={{ xs: 4, md: 6 }}
-            alignItems={{ xs: 'center', md: 'flex-start' }}
-          >
-            <Avatar
-              sx={{
-                width: 132,
-                height: 132,
-                fontSize: 48,
-                fontWeight: 800,
-                bgcolor: theme.palette.primary.main,
-                boxShadow: `0 0 0 6px ${
-                  isDarkMode ? '#171a22' : '#ffffff'
-                }, 0 0 0 8px ${alpha(theme.palette.primary.main, 0.25)}`,
-              }}
-            >
-              {normalizedUser.name?.charAt(0).toUpperCase() || 'U'}
-            </Avatar>
-
-            <Box flex={1} textAlign={{ xs: 'center', md: 'left' }}>
-              <Typography
-                variant="h3"
-                sx={{
-                  fontWeight: 800,
-                  letterSpacing: '-0.045em',
-                  mb: 1,
-                  color: isDarkMode ? '#ffffff' : '#111827',
-                }}
-              >
-                {normalizedUser.name}
-              </Typography>
-
-              <Typography
-                variant="subtitle1"
-                color="text.secondary"
-                sx={{
-                  mb: 2.5,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: { xs: 'center', md: 'flex-start' },
-                  gap: 1,
-                }}
-              >
-                <Email sx={{ fontSize: 18 }} />
-                {normalizedUser.email}
-              </Typography>
-
-              <Stack
-                direction="row"
-                spacing={1}
-                useFlexGap
-                flexWrap="wrap"
-                justifyContent={{ xs: 'center', md: 'flex-start' }}
-                sx={{ mb: 3 }}
-              >
-                <Chip
-                  icon={<AdminPanelSettings fontSize="small" />}
-                  label={normalizedUser.isAdmin === 1 ? t('admin') : t('user')}
-                  color={normalizedUser.isAdmin === 1 ? 'info' : 'default'}
-                  size="small"
-                  sx={{ fontWeight: 700 }}
-                />
-
-                <Chip
-                  icon={normalizedUser.consent === 1 ? <Verified /> : <Cancel />}
-                  label={`${t('biometric-consent')}: ${
-                    normalizedUser.consent === 1 ? t('yes') : t('no')
-                  }`}
-                  color={normalizedUser.consent === 1 ? 'success' : 'error'}
-                  variant="outlined"
-                  size="small"
-                  sx={{ fontWeight: 700 }}
-                />
-
-                <Chip
-                  label={`${t('account-status')}: ${
-                    normalizedUser.isValid === 1 ? t('valid') : t('invalid')
-                  }`}
-                  color={normalizedUser.isValid === 1 ? 'success' : 'error'}
-                  variant="outlined"
-                  size="small"
-                  sx={{ fontWeight: 700 }}
-                />
-              </Stack>
-
-              <Divider sx={{ my: 3 }} />
-
-              <Stack spacing={1.5}>
-                <Box>
-                  <Typography variant="body2" color="text.secondary">
-                    {t('role')}
-                  </Typography>
-                  <Typography sx={{ fontWeight: 700 }}>
-                    {normalizedUser.isAdmin === 1 ? t('admin') : t('user')}
-                  </Typography>
-                </Box>
-
-                <Box>
-                  <Typography variant="body2" color="text.secondary">
-                    {t('biometric-consent')}
-                  </Typography>
-                  <Typography sx={{ fontWeight: 700 }}>
-                    {normalizedUser.consent === 1 ? t('yes') : t('no')}
-                  </Typography>
-                </Box>
-
-                <Box>
-                  <Typography variant="body2" color="text.secondary">
-                    {t('account-status')}
-                  </Typography>
-                  <Typography sx={{ fontWeight: 700 }}>
-                    {normalizedUser.isValid === 1 ? t('valid') : t('invalid')}
-                  </Typography>
-                </Box>
-              </Stack>
+    if (!user) {
+        return (
+            <Box sx={{ p: 4, textAlign: 'center', mt: 10 }}>
+                <Typography variant="h5" color="error">{t('user-not-found')}</Typography>
             </Box>
-          </Stack>
-        </Card>
-      </Container>
-    </Box>
-  );
+        );
+    }
+
+    return (
+        <Box
+            sx={{
+                display: 'flex',
+                flexDirection: 'column',
+                minHeight: '100vh',
+                backgroundColor: 'background.default',
+            }}
+        >
+            <NavBar />
+
+            <Container
+                component="main"
+                maxWidth="md"
+                sx={{
+                    flexGrow: 1,
+                    display: 'flex',
+                    alignItems: { xs: 'flex-start', md: 'center' },
+                    justifyContent: 'center',
+                    py: { xs: 3, md: 8 },
+                }}
+            >
+                <Card sx={{ width: '100%', overflow: 'hidden' }}>
+                    <Box
+                        sx={(theme) => ({
+                            px: { xs: 3, md: 5 },
+                            pt: { xs: 4, md: 5 },
+                            pb: { xs: 3, md: 4 },
+                            backgroundImage: `linear-gradient(180deg, ${alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.14 : 0.08)}, transparent)`,
+                        })}
+                    >
+                        <Stack
+                            direction={{ xs: 'column', sm: 'row' }}
+                            spacing={{ xs: 2, sm: 3 }}
+                            alignItems="center"
+                            textAlign={{ xs: 'center', sm: 'left' }}
+                        >
+                            <Avatar
+                                sx={(theme) => ({
+                                    width: { xs: 88, md: 104 },
+                                    height: { xs: 88, md: 104 },
+                                    fontSize: { xs: 36, md: 42 },
+                                    bgcolor: 'primary.main',
+                                    color: 'primary.contrastText',
+                                    boxShadow: `0 0 0 4px ${theme.palette.background.paper}, 0 0 0 6px ${alpha(theme.palette.primary.main, 0.3)}`,
+                                })}
+                            >
+                                {user?.name?.charAt(0).toUpperCase() || 'U'}
+                            </Avatar>
+
+                            <Box sx={{ minWidth: 0 }}>
+                                <Typography variant="h4" component="h1" sx={{ wordBreak: 'break-word', fontSize: { xs: '1.625rem', md: '2rem' } }}>
+                                    {user?.name}
+                                </Typography>
+                                <Typography
+                                    variant="body1"
+                                    color="text.secondary"
+                                    sx={{ mt: 0.5, display: 'flex', alignItems: 'center', justifyContent: { xs: 'center', sm: 'flex-start' }, gap: 1, wordBreak: 'break-all' }}
+                                >
+                                    <Email sx={{ fontSize: 18 }} /> {user?.email}
+                                </Typography>
+                            </Box>
+                        </Stack>
+                    </Box>
+
+                    <Divider />
+
+                    <Stack divider={<Divider flexItem />} sx={{ px: { xs: 3, md: 5 }, py: 1 }}>
+                        <ProfileRow icon={<Person fontSize="small" />} label={t('role')}>
+                            <Chip
+                                label={user.isAdmin === 1 ? t('admin') : t('user')}
+                                icon={<AdminPanelSettings fontSize="small" />}
+                                color={user.isAdmin === 1 ? 'info' : 'default'}
+                                variant="outlined"
+                                size="small"
+                            />
+                        </ProfileRow>
+
+                        <Box>
+                            <ProfileRow icon={<Fingerprint fontSize="small" />} label={t('biometric-consent')}>
+                                <Chip
+                                    icon={user.consent ? <Verified /> : <Cancel />}
+                                    label={user.consent ? t('yes') : t('no')}
+                                    color={user.consent ? 'success' : 'error'}
+                                    variant="outlined"
+                                    size="small"
+                                />
+                                <Button
+                                    size="small"
+                                    variant={user.consent ? 'text' : 'contained'}
+                                    color={user.consent ? 'error' : 'primary'}
+                                    onClick={handleConsentChange}
+                                    disabled={savingConsent}
+                                >
+                                    {user.consent ? t('consent-withdraw') : t('consent-give')}
+                                </Button>
+                            </ProfileRow>
+
+                            {consentError && (
+                                <Alert severity="error" sx={{ mb: 2 }} onClose={() => setConsentError('')}>{consentError}</Alert>
+                            )}
+                        </Box>
+
+                        <ProfileRow icon={<VerifiedUser fontSize="small" />} label={t('account-status')}>
+                            <Chip
+                                label={user.isValid ? t('valid') : t('invalid')}
+                                color={user.isValid ? 'success' : 'error'}
+                                variant="outlined"
+                                size="small"
+                            />
+                        </ProfileRow>
+                    </Stack>
+                </Card>
+            </Container>
+        </Box>
+    );
 };
 
 export default Profile;

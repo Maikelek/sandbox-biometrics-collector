@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Dialog,
   DialogTitle,
@@ -8,304 +8,124 @@ import {
   CircularProgress,
   Box,
   Typography,
-  useTheme,
   Alert,
-  Snackbar,
-  Stack,
-  IconButton,
+  useTheme,
 } from '@mui/material';
-import { alpha } from '@mui/material/styles';
-import {
-  Close as CloseIcon,
-  SaveOutlined,
-  AutoFixHighOutlined,
-} from '@mui/icons-material';
 import { useTranslation } from 'react-i18next';
-import axios from 'axios';
+import api from '../api';
 import Editor from '@monaco-editor/react';
-
-const normalizeJsonContent = (value) => {
-  if (!value) return '';
-
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-
-    if (!trimmed) return '';
-
-    try {
-      return JSON.stringify(JSON.parse(trimmed), null, 2);
-    } catch {
-      return value;
-    }
-  }
-
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return String(value);
-  }
-};
 
 const TestCaseDialog = ({ open, onClose, problemId }) => {
   const { t } = useTranslation();
   const theme = useTheme();
-  const isDarkMode = theme.palette.mode === 'dark';
 
   const [content, setContent] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [saving, setSaving] = useState(false);
-  const [snackbarOpen, setSnackbarOpen] = useState(false);
+  const [saveResult, setSaveResult] = useState(null);
 
-  const apiBase = useMemo(() => {
-    return window.location.hostname === 'localhost'
-      ? 'http://localhost:1234'
-      : '/api';
-  }, []);
+  const validateContent = (text) => {
+    let doc;
+    try {
+      doc = JSON.parse(text);
+    } catch (e) {
+      return t('admin.testCases.invalidJson', { error: e.message });
+    }
+    if (!doc || typeof doc !== 'object' || !Array.isArray(doc.tests)) {
+      return t('admin.testCases.invalidShape');
+    }
+    const bad = doc.tests.findIndex(tc => !tc || typeof tc !== 'object' || !('input' in tc) || !('expected' in tc));
+    if (bad !== -1) {
+      return t('admin.testCases.invalidTest', { index: bad + 1 });
+    }
+    return null;
+  };
 
   useEffect(() => {
     if (!open || !problemId) return;
 
     setLoading(true);
     setErrorMsg('');
-
-    axios
-      .get(`${apiBase}/admin/problem/testcase/${problemId}`, {
-        withCredentials: true,
-      })
+    setSaveResult(null);
+    api
+      .get(`/admin/problem/testcase/${problemId}`)
       .then((res) => {
-        setContent(normalizeJsonContent(res.data.content));
+        setContent(res.data.content || '');
+        setLoading(false);
       })
       .catch((err) => {
         console.error('Error loading test case:', err);
         setContent('');
-        setErrorMsg(
-          t('admin.testCases.loadError', {
-            defaultValue: 'Nepodarilo sa načítať testovacie prípady.',
-          })
-        );
-      })
-      .finally(() => {
+        setErrorMsg('admin.testCases.loadError');
         setLoading(false);
       });
-  }, [apiBase, open, problemId, t]);
-
-  const handleFormatJson = () => {
-    try {
-      const parsed = JSON.parse(content);
-      setContent(JSON.stringify(parsed, null, 2));
-      setErrorMsg('');
-    } catch {
-      setErrorMsg(
-        t('admin.testCases.invalidJson', {
-          defaultValue: 'JSON nie je platný. Skontroluj syntax.',
-        })
-      );
-    }
-  };
+  }, [open, problemId]);
 
   const handleSave = () => {
-    setSaving(true);
-    setErrorMsg('');
-
-    let formattedContent = content;
-
-    try {
-      const parsed = JSON.parse(content);
-      formattedContent = JSON.stringify(parsed, null, 2);
-      setContent(formattedContent);
-    } catch {
-      setSaving(false);
-      setErrorMsg(
-        t('admin.testCases.invalidJson', {
-          defaultValue: 'JSON nie je platný. Skontroluj syntax.',
-        })
-      );
+    const problem = validateContent(content);
+    if (problem) {
+      setSaveResult({ severity: 'error', message: problem });
       return;
     }
 
-    axios
-      .put(
-        `${apiBase}/admin/problem/testcase/${problemId}`,
-        { content: formattedContent },
-        { withCredentials: true }
-      )
+    setSaving(true);
+    setSaveResult(null);
+    api
+      .put(`/admin/problem/testcase/${problemId}`, { content })
       .then(() => {
-        setSnackbarOpen(true);
+        setSaveResult({ severity: 'success', message: t('admin.testCases.saved') });
       })
       .catch((err) => {
         console.error('Error saving test case:', err);
-        setErrorMsg(
-          t('admin.testCases.saveError', {
-            defaultValue: 'Nepodarilo sa uložiť testovacie prípady.',
-          })
-        );
+        setSaveResult({ severity: 'error', message: err.response?.data?.error || t('server-error') });
       })
-      .finally(() => {
-        setSaving(false);
-      });
-  };
-
-  const handleClose = () => {
-    if (saving) return;
-    onClose();
+      .finally(() => setSaving(false));
   };
 
   return (
-    <>
-      <Dialog
-        open={open}
-        onClose={handleClose}
-        maxWidth="md"
-        fullWidth
-        PaperProps={{
-          sx: {
-            borderRadius: 3,
-            backgroundColor: isDarkMode ? '#171a22' : '#ffffff',
-            backgroundImage: 'none',
-            border: `1px solid ${
-              isDarkMode ? alpha('#ffffff', 0.1) : '#e5e7eb'
-            }`,
-          },
-        }}
-      >
-        <DialogTitle sx={{ p: 2.5 }}>
-          <Stack direction="row" justifyContent="space-between" alignItems="center">
-            <Box>
-              <Typography variant="h6" sx={{ fontWeight: 750 }}>
-                {t('admin.testCases.title')}
-              </Typography>
-
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 0.25 }}>
-                {t('admin.testCases.subtitle', {
-                  defaultValue:
-                    'Testy môžu obsahovať stringy, čísla, polia [] aj objekty {}.',
-                })}
-              </Typography>
-            </Box>
-
-            <IconButton onClick={handleClose} disabled={saving}>
-              <CloseIcon />
-            </IconButton>
-          </Stack>
-        </DialogTitle>
-
-        <DialogContent
-          dividers
-          sx={{
-            height: { xs: '60vh', md: 520 },
-            p: 0,
-            borderColor: isDarkMode ? alpha('#ffffff', 0.08) : '#e5e7eb',
-          }}
-        >
-          {loading ? (
-            <Box
-              display="flex"
-              justifyContent="center"
-              alignItems="center"
-              height="100%"
-            >
-              <CircularProgress />
-            </Box>
-          ) : (
-            <>
-              {errorMsg && (
-                <Alert severity="error" sx={{ m: 2, borderRadius: 2 }}>
-                  {errorMsg}
-                </Alert>
-              )}
-
-              <Box sx={{ height: errorMsg ? 'calc(100% - 72px)' : '100%' }}>
-                <Editor
-                  language="json"
-                  value={content}
-                  theme={isDarkMode ? 'vs-dark' : 'light'}
-                  onChange={(value) => {
-                    setContent(value || '');
-                    setErrorMsg('');
-                  }}
-                  options={{
-                    fontSize: 14,
-                    minimap: { enabled: false },
-                    scrollBeyondLastLine: false,
-                    lineNumbers: 'on',
-                    automaticLayout: true,
-                    tabSize: 2,
-                    formatOnPaste: true,
-                    formatOnType: true,
-                    padding: { top: 12, bottom: 12 },
-                  }}
-                  height="100%"
-                />
-              </Box>
-            </>
-          )}
-        </DialogContent>
-
-        <DialogActions sx={{ p: 2, gap: 1 }}>
-          <Button
-            onClick={handleClose}
-            disabled={saving}
-            sx={{
-              borderRadius: 2,
-              textTransform: 'none',
-              fontWeight: 650,
+    <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
+      <DialogTitle>{t('admin.testCases.title')}</DialogTitle>
+      <DialogContent dividers sx={{ height: '500px' }}>
+        {loading ? (
+          <Box display="flex" justifyContent="center" py={4}>
+            <CircularProgress />
+          </Box>
+        ) : errorMsg ? (
+          <Typography color="error">{t(errorMsg)}</Typography>
+        ) : (
+          <Editor
+            language="json"
+            value={content}
+            theme={theme.palette.mode === 'dark' ? 'vs-dark' : 'light'}
+            onChange={(val) => { setContent(val || ''); setSaveResult(null); }}
+            options={{
+              fontSize: 14,
+              minimap: { enabled: false },
+              scrollBeyondLastLine: false,
+              lineNumbers: 'on',
             }}
-          >
-            {t('close')}
-          </Button>
-
-          <Button
-            onClick={handleFormatJson}
-            disabled={saving || loading || !content.trim()}
-            startIcon={<AutoFixHighOutlined />}
-            sx={{
-              borderRadius: 2,
-              textTransform: 'none',
-              fontWeight: 650,
-            }}
-          >
-            {t('admin.testCases.format', {
-              defaultValue: 'Formátovať',
-            })}
-          </Button>
-
-          <Button
-            onClick={handleSave}
-            variant="contained"
-            disabled={saving || loading || !content.trim()}
-            startIcon={
-              saving ? <CircularProgress size={18} color="inherit" /> : <SaveOutlined />
-            }
-            sx={{
-              borderRadius: 2,
-              textTransform: 'none',
-              fontWeight: 700,
-              minWidth: 110,
-            }}
-          >
-            {saving ? t('saving', { defaultValue: 'Ukladám...' }) : t('save')}
-          </Button>
-        </DialogActions>
-      </Dialog>
-
-      <Snackbar
-        open={snackbarOpen}
-        autoHideDuration={3000}
-        onClose={() => setSnackbarOpen(false)}
-        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
-      >
-        <Alert
-          severity="success"
-          onClose={() => setSnackbarOpen(false)}
-          sx={{ width: '100%' }}
-        >
-          {t('admin.testCases.saveSuccess', {
-            defaultValue: 'Testovacie prípady boli uložené.',
-          })}
+            height="100%"
+          />
+        )}
+      </DialogContent>
+      {saveResult && (
+        <Alert severity={saveResult.severity} sx={{ mx: 3, mt: 1 }} onClose={() => setSaveResult(null)}>
+          {saveResult.message}
         </Alert>
-      </Snackbar>
-    </>
+      )}
+      <DialogActions>
+        <Button onClick={onClose}>{t('close')}</Button>
+        <Button
+          onClick={handleSave}
+          variant="contained"
+          color="primary"
+          disabled={saving || loading || Boolean(errorMsg)}
+        >
+          {saving ? <CircularProgress size={20} /> : t('save')}
+        </Button>
+      </DialogActions>
+    </Dialog>
   );
 };
 

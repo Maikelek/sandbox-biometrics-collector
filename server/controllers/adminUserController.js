@@ -1,8 +1,20 @@
 const db = require("../db");
 const bcrypt = require("bcryptjs");
+const { EMAIL_REGEX, MIN_PASSWORD_LENGTH, BCRYPT_ROUNDS, toPositiveInt } = require("../security");
+
+const isFlag = (v) => v === 0 || v === 1;
+
+const validateUserPayload = ({ user_name, user_email, user_isAdmin, user_isValid, user_consent, user_password }, passwordRequired) => {
+  if (typeof user_name !== 'string' || !user_name.trim() || user_name.length > 70) return "Invalid name";
+  if (typeof user_email !== 'string' || !EMAIL_REGEX.test(user_email)) return "Invalid email";
+  if (!isFlag(user_isAdmin) || !isFlag(user_isValid) || !isFlag(user_consent)) return "Flags must be 0 or 1";
+  if (passwordRequired && !user_password) return "Password is required";
+  if (user_password && String(user_password).length < MIN_PASSWORD_LENGTH) return "Password must have 6+ chars";
+  return null;
+};
 
 const getAllUsers = (req, res) => {
-  const page = parseInt(req.query.page) || 1;
+  const page = toPositiveInt(req.query.page);
   const limit = 8;
   const offset = (page - 1) * limit;
 
@@ -49,7 +61,10 @@ const getUserById = (req, res) => {
     return res.status(400).json({ message: "Missing user ID" });
   }
 
-  const query = `SELECT * FROM users WHERE user_id = ?`;
+  const query = `
+    SELECT user_id, user_name, user_email, user_consent, user_consent_change_date,
+           user_registration_date, user_isValid, user_isAdmin
+    FROM users WHERE user_id = ?`;
 
   db.query(query, [userId], (err, result) => {
     if (err) {
@@ -75,19 +90,13 @@ const addUser = async (req, res) => {
     user_password,
   } = req.body;
 
-  if (
-    user_name === undefined ||
-    user_email === undefined ||
-    user_isAdmin === undefined ||
-    user_isValid === undefined ||
-    user_consent === undefined ||
-    !user_password
-  ) {
-    return res.status(400).json({ message: "Missing required fields" });
+  const invalid = validateUserPayload(req.body, true);
+  if (invalid) {
+    return res.status(400).json({ message: invalid });
   }
 
   try {
-    const hashedPassword = await bcrypt.hash(user_password, 8);
+    const hashedPassword = await bcrypt.hash(user_password, BCRYPT_ROUNDS);
 
     const sql = `
       INSERT INTO users (
@@ -113,6 +122,9 @@ const addUser = async (req, res) => {
 
     db.query(sql, params, (err, result) => {
       if (err) {
+        if (err.code === 'ER_DUP_ENTRY') {
+          return res.status(409).json({ message: "Email is already used" });
+        }
         console.error("Error adding user:", err);
         return res.status(500).json({ message: "Database error during insert" });
       }
@@ -139,14 +151,13 @@ const updateUser = async (req, res) => {
     user_password
   } = req.body;
 
-  if (
-    user_name === undefined ||
-    user_email === undefined ||
-    user_isAdmin === undefined ||
-    user_isValid === undefined ||
-    user_consent === undefined
-  ) {
-    return res.status(400).json({ message: "Missing required fields" });
+  const invalid = validateUserPayload(req.body, false);
+  if (invalid) {
+    return res.status(400).json({ message: invalid });
+  }
+
+  if (userId === req.session.user.id && (user_isAdmin !== 1 || user_isValid !== 1)) {
+    return res.status(400).json({ message: "You cannot remove your own admin rights or validation" });
   }
 
   const updates = [];
@@ -162,14 +173,13 @@ const updateUser = async (req, res) => {
   updates.push("user_isValid = ?");
   params.push(user_isValid);
 
+  updates.push("user_consent_change_date = IF(user_consent <> ?, NOW(), user_consent_change_date)");
+  params.push(user_consent);
   updates.push("user_consent = ?");
   params.push(user_consent);
-  if (user_consent === 1 || user_consent === 0) {
-    updates.push("user_consent_change_date = NOW()");
-  }
 
   if (user_password) {
-    const hashed = await bcrypt.hash(user_password, 8);
+    const hashed = await bcrypt.hash(user_password, BCRYPT_ROUNDS);
     updates.push("user_password = ?");
     params.push(hashed);
   }
@@ -183,6 +193,9 @@ const updateUser = async (req, res) => {
 
   db.query(sql, params, (err, result) => {
     if (err) {
+      if (err.code === 'ER_DUP_ENTRY') {
+        return res.status(409).json({ message: "Email is already used" });
+      }
       console.error("Error updating user:", err);
       return res.status(500).json({ message: "Database error during update" });
     }
@@ -195,11 +208,17 @@ const updateUser = async (req, res) => {
   });
 };
 
+
+
 const deleteUser = (req, res) => {
-  const userId = req.body.id;
+  const userId = parseInt(req.body.id, 10);
 
   if (!userId) {
     return res.status(400).json({ message: "Missing user ID" });
+  }
+
+  if (userId === req.session.user.id) {
+    return res.status(400).json({ message: "You cannot delete your own account" });
   }
 
   const deleteUserStatusQuery = `
@@ -227,66 +246,11 @@ const deleteUser = (req, res) => {
   });
 };
 
-const getUserBiometrics = (req, res) => {
-  const userId = req.params.id;
-
-  if (!userId || userId === "undefined") {
-    return res.status(400).json({
-      message: "Chýba alebo neplatné ID používateľa",
-    });
-  }
-
-  const query = `
-    SELECT
-      b.biometrics_id,
-      b.other_events,
-      b.mouse_moves,
-      b.screen_h,
-      b.screen_w,
-      b.biometrics_owner,
-      b.biometrics_challenge,
-      b.collected_at,
-
-      u.user_id,
-      u.user_name,
-      u.user_email,
-
-      p.id AS problem_id,
-      p.name AS problem_name,
-      p.problem AS problem_function,
-      p.difficulty AS problem_difficulty
-
-    FROM biometrics b
-
-    LEFT JOIN users u
-      ON u.user_id = b.biometrics_owner
-
-    LEFT JOIN problems p
-      ON p.id = b.biometrics_challenge
-
-    WHERE b.biometrics_owner = ?
-
-    ORDER BY b.collected_at DESC;
-  `;
-
-  db.query(query, [userId], (err, result) => {
-    if (err) {
-      console.error("Chyba DB pri načítaní biometrík:", err);
-      return res.status(500).json({
-        message: "Chyba databázy",
-      });
-    }
-
-    res.status(200).json(result);
-  });
-};
-
 module.exports = {
     getAllUsers,
     getUserById,
     addUser,
     updateUser,
-    deleteUser,
-    getUserBiometrics
+    deleteUser
   };
   

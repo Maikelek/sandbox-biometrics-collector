@@ -1,0 +1,7 @@
+node_modules
+build
+public/monaco
+.env
+.env.local
+.env.*.local
+Dockerfile

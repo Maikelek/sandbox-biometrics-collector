@@ -11,10 +11,10 @@ import CodeEditor from "./pages/CodeEditor";
 import AdminProblemEdit from "./pages/admin/AdminProblemEdit";
 import AdminUserEdit from "./pages/admin/AdminUserEdit";
 import AdminUsers from "./pages/admin/AdminUsers";
-import AdminUserBiometrics from "./pages/admin/AdminUserBiometrics";
 import AdminProblems from "./pages/admin/AdminProblems";
 import AdminDashboard from "./pages/admin/AdminDashboard";
-import AdminFlaggedSubmissions from './pages/admin/AdminFlaggedSubmissions';
+import AdminReviews from "./pages/admin/AdminReviews";
+import AdminReviewDetail from "./pages/admin/AdminReviewDetail";
 
 import ProtectedRoute from "./hooks/ProtectedRoute";
 import PublicOnlyRoute from "./hooks/PublicOnlyRoute";
@@ -40,14 +40,15 @@ function App() {
             <Route path="/login" element={<PublicOnlyRoute> {<Login />} </PublicOnlyRoute>} />
 
             <Route path="/admin/users" element={<AdminRoute> {<AdminUsers />} </AdminRoute>} />
-            <Route path="/admin/user/add" element={<AdminRoute> {<AdminUserEdit />} </AdminRoute>} />
-            <Route path="/admin/user/:id" element={<AdminRoute> {<AdminUserEdit />} </AdminRoute>} />
-            <Route path="/admin/user/:id/biometrics" element={<AdminRoute> {<AdminUserBiometrics />} </AdminRoute>} />
+            <Route path="/admin/user/add" element={<AdminRoute> {<AdminUserEdit key="add" />} </AdminRoute>} />
+            <Route path="/admin/user/:id" element={<AdminRoute> {<AdminUserEdit key="edit" />} </AdminRoute>} />
 
             <Route path="/admin/problems" element={<AdminRoute> {<AdminProblems />} </AdminRoute>} />
-            <Route path="/admin/problem/add" element={<AdminRoute> {<AdminProblemEdit />} </AdminRoute>} />
-            <Route path="/admin/problem/:id" element={<AdminRoute> {<AdminProblemEdit />} </AdminRoute>} />
-            <Route path="/admin/flagged" element={<AdminFlaggedSubmissions />} />
+            <Route path="/admin/problem/add" element={<AdminRoute> {<AdminProblemEdit key="add" />} </AdminRoute>} />
+            <Route path="/admin/problem/:id" element={<AdminRoute> {<AdminProblemEdit key="edit" />} </AdminRoute>} />
+
+            <Route path="/admin/reviews" element={<AdminRoute> {<AdminReviews />} </AdminRoute>} />
+            <Route path="/admin/review/:id" element={<AdminRoute> {<AdminReviewDetail />} </AdminRoute>} />
 
             <Route path="/admin" element={<AdminRoute> {<AdminDashboard />} </AdminRoute>} />
 

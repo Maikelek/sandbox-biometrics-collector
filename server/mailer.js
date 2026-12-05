@@ -1,7 +1,6 @@
 const nodemailer = require('nodemailer');
 require('dotenv').config();
 
-
 const transporter = nodemailer.createTransport({
   service: 'gmail',
   auth: {
@@ -10,23 +9,17 @@ const transporter = nodemailer.createTransport({
   }
 });
 
-
 function sendEmail(to, subject, text) {
-  const mailOptions = {
-    from: process.env.EMAIL_ADDRESS,
-    to,
-    subject,
-    text
-  };
-
-
-  transporter.sendMail(mailOptions, function(error, info){
-    if (error) {
-      console.log(error);
-    } else {
+  return transporter
+    .sendMail({ from: process.env.EMAIL_ADDRESS, to, subject, text })
+    .then((info) => {
       console.log('Email has been sent: ' + info.response);
-    }
-  });
+      return true;
+    })
+    .catch((error) => {
+      console.error('Email sending failed:', error);
+      return false;
+    });
 }
 
 module.exports = sendEmail;

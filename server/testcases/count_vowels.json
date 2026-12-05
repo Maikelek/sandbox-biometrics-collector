@@ -1,0 +1,10 @@
+{
+  "name": "count_vowels",
+  "tests": [
+    { "input": "Education", "expected": 5 },
+    { "input": "rhythm", "expected": 0 },
+    { "input": "AEIOU", "expected": 5 },
+    { "input": "Hello World", "expected": 3 },
+    { "input": "", "expected": 0 }
+  ]
+}

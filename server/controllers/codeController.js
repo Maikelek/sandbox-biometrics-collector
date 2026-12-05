@@ -1,511 +1,258 @@
-const fs = require('fs');
-const db = require('../db');
+const fsp = require('fs/promises');
 const path = require('path');
-const util = require('util');
-const { execFile } = require('child_process');
-const { analyzeSubmission } = require('../utils/anomalyDetection');
+const crypto = require('crypto');
+const { spawn, execFile } = require('child_process');
+const db = require('../db');
+const { PROBLEM_NAME_REGEX } = require('../security');
+const { loadAccessContext, accessForProblem } = require('../biometrics/accessContext');
+const { recordSolve } = require('../biometrics/worker');
 
-const execFileAsync = util.promisify(execFile);
-
-const TEMP_DIR = path.join(__dirname, '..', 'temp');
 const TESTCASE_DIR = path.join(__dirname, '..', 'testcases');
 
-const RESULT_MARKER = '__SBC_RESULT__';
+const DOCKER_IMAGE = process.env.RUNNER_IMAGE || 'py-runner';
+const RUN_TIMEOUT_MS = 15000;
+const PER_TEST_TIMEOUT_S = 3;
+const MAX_CODE_LENGTH = 50000;
+const MAX_CONCURRENT_RUNS = parseInt(process.env.MAX_CONCURRENT_RUNS, 10) || 4;
 
-const ensureTempDir = () => {
-  if (!fs.existsSync(TEMP_DIR)) {
-    fs.mkdirSync(TEMP_DIR, { recursive: true });
-  }
-};
+let activeRuns = 0;
 
-const safeJsonStringify = (value) => {
-  try {
-    return JSON.stringify(value || []);
-  } catch {
-    return JSON.stringify([]);
-  }
-};
+const HARNESS = `
+import json, signal, sys, io, contextlib, traceback
 
-const isValidProblemFunctionName = (name) => {
-  return /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(String(name || ''));
-};
+NONCE = sys.argv[1]
+FUNC = sys.argv[2]
+LIMIT = int(sys.argv[3])
 
-const toPythonLiteral = (value) => {
-  if (value === null || value === undefined) {
-    return 'None';
-  }
+payload = json.loads(sys.stdin.read())
+inputs = payload['inputs']
+source = payload['source']
 
-  if (typeof value === 'boolean') {
-    return value ? 'True' : 'False';
-  }
+def on_timeout(signum, frame):
+    raise TimeoutError('Time limit exceeded')
 
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) {
-      return 'None';
-    }
+signal.signal(signal.SIGALRM, on_timeout)
 
-    return String(value);
-  }
+def short(text, limit=2000):
+    text = str(text)
+    return text if len(text) <= limit else text[:limit] + '...'
 
-  if (typeof value === 'string') {
-    return JSON.stringify(value);
-  }
+results = []
+namespace = {'__name__': '__solution__'}
+load_error = None
+try:
+    signal.alarm(LIMIT)
+    with contextlib.redirect_stdout(io.StringIO()):
+        exec(compile(source, 'solution.py', 'exec'), namespace)
+    signal.alarm(0)
+    if not callable(namespace.get(FUNC)):
+        load_error = "Function '%s' is not defined" % FUNC
+except BaseException:
+    signal.alarm(0)
+    load_error = traceback.format_exc(limit=0).strip()
 
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => toPythonLiteral(item)).join(', ')}]`;
-  }
+for inp in inputs:
+    if load_error:
+        results.append({'ok': False, 'error': short(load_error)})
+        continue
+    args = inp if isinstance(inp, list) else [inp]
+    printed = io.StringIO()
+    try:
+        signal.alarm(LIMIT)
+        with contextlib.redirect_stdout(printed):
+            value = namespace[FUNC](*args)
+        signal.alarm(0)
+        results.append({'ok': True, 'output': short(value), 'stdout': short(printed.getvalue(), 500)})
+    except BaseException:
+        signal.alarm(0)
+        results.append({'ok': False, 'error': short(traceback.format_exc(limit=0).strip()), 'stdout': short(printed.getvalue(), 500)})
 
-  if (typeof value === 'object') {
-    const entries = Object.entries(value).map(([key, val]) => {
-      return `${JSON.stringify(key)}: ${toPythonLiteral(val)}`;
+sys.__stdout__.write(NONCE + json.dumps(results) + '\\n')
+sys.__stdout__.flush()
+`;
+
+const MAX_OUTPUT = 1024 * 1024;
+
+const runDocker = (args, input, timeout) =>
+  new Promise((resolve) => {
+    const child = spawn('docker', args, { windowsHide: true });
+    let stdout = '';
+    let stderr = '';
+    let killed = false;
+
+    const timer = setTimeout(() => {
+      killed = true;
+      child.kill('SIGKILL');
+    }, timeout);
+
+    child.stdout.on('data', (chunk) => {
+      if (stdout.length < MAX_OUTPUT) stdout += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      if (stderr.length < MAX_OUTPUT) stderr += chunk;
+    });
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      resolve({ err: error, stdout, stderr });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      const err = code === 0 && !killed
+        ? null
+        : Object.assign(new Error(`docker exited with ${code}: ${stderr.slice(0, 500)}`), { killed });
+      resolve({ err, stdout, stderr });
     });
 
-    return `{${entries.join(', ')}}`;
-  }
-
-  return JSON.stringify(String(value));
-};
-
-const formatValueForDisplay = (value) => {
-  if (value === null || value === undefined) {
-    return 'None';
-  }
-
-  if (typeof value === 'boolean') {
-    return value ? 'True' : 'False';
-  }
-
-  if (typeof value === 'string') {
-    return value;
-  }
-
-  if (typeof value === 'number') {
-    return String(value);
-  }
-
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
-};
-
-const buildCallArgs = (input) => {
-  if (Array.isArray(input)) {
-    return input.map((item) => toPythonLiteral(item)).join(', ');
-  }
-
-  return toPythonLiteral(input);
-};
-
-const buildPythonTestFile = ({ code, functionName, input, expected }) => {
-  const callArgs = buildCallArgs(input);
-  const expectedLiteral = toPythonLiteral(expected);
-  const expectedDisplay = formatValueForDisplay(expected);
-
-  return `
-${code}
-
-import json as __sbc_json
-
-def __sbc_display(value):
-    if isinstance(value, str):
-        return value
-
-    if isinstance(value, bool):
-        return "True" if value else "False"
-
-    if value is None:
-        return "None"
-
-    return repr(value)
-
-try:
-    __sbc_expected = ${expectedLiteral}
-    __sbc_expected_text = ${JSON.stringify(expectedDisplay)}
-    __sbc_result = ${functionName}(${callArgs})
-
-    __sbc_output_text = __sbc_display(__sbc_result)
-
-    __sbc_passed = (
-        __sbc_result == __sbc_expected
-        or str(__sbc_output_text).strip() == str(__sbc_expected_text).strip()
-    )
-
-    print("${RESULT_MARKER}" + __sbc_json.dumps({
-        "passed": bool(__sbc_passed),
-        "output": __sbc_output_text
-    }, ensure_ascii=False))
-
-except Exception as __sbc_error:
-    print("${RESULT_MARKER}" + __sbc_json.dumps({
-        "passed": False,
-        "output": type(__sbc_error).__name__ + ": " + str(__sbc_error)
-    }, ensure_ascii=False))
-`;
-};
-
-const parseDockerResult = ({ stdout, stderr }) => {
-  const stdoutText = stdout || '';
-  const stderrText = stderr || '';
-
-  const resultLine = stdoutText
-    .split(/\r?\n/)
-    .reverse()
-    .find((line) => line.startsWith(RESULT_MARKER));
-
-  if (!resultLine) {
-    return {
-      passed: false,
-      output: stderrText.trim() || stdoutText.trim() || 'Execution failed',
-    };
-  }
-
-  try {
-    const parsed = JSON.parse(resultLine.replace(RESULT_MARKER, ''));
-
-    return {
-      passed: Boolean(parsed.passed),
-      output:
-        parsed.output === undefined || parsed.output === null
-          ? ''
-          : String(parsed.output).trim(),
-    };
-  } catch {
-    return {
-      passed: false,
-      output: stderrText.trim() || stdoutText.trim() || 'Failed to parse result',
-    };
-  }
-};
-
-const saveBiometrics = async ({
-  otherEvents,
-  mouseMoves,
-  screenH,
-  screenW,
-  owner,
-  challenge,
-}) => {
-  if (!owner) return;
-
-  try {
-    await db.query(
-      `INSERT INTO biometrics
-        (other_events, mouse_moves, screen_h, screen_w, biometrics_owner, biometrics_challenge)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [
-        safeJsonStringify(otherEvents),
-        safeJsonStringify(mouseMoves),
-        screenH || 0,
-        screenW || 0,
-        owner,
-        challenge || null,
-      ]
-    );
-  } catch (err) {
-    console.error('SQL error while saving biometrics:', err.sqlMessage || err);
-  }
-};
-
-const saveFlaggedSubmission = async ({
-  userId,
-  problemId,
-  language,
-  code,
-  anomaly,
-  typingMetrics,
-}) => {
-  if (!anomaly?.flagged) return;
-
-  try {
-    await db.query(
-      `INSERT INTO flagged_submissions
-        (user_id, problem_id, language, submitted_code, anomaly_score, reasons, typing_metrics)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [
-        userId || null,
-        problemId || null,
-        language,
-        code,
-        anomaly.score,
-        JSON.stringify(anomaly.reasons || []),
-        JSON.stringify(typingMetrics || {}),
-      ]
-    );
-  } catch (err) {
-    console.error(
-      'SQL error while saving flagged submission:',
-      err.sqlMessage || err
-    );
-  }
-};
-
-const saveSolvedStatus = async ({ userId, problemId, code }) => {
-  if (!userId || !problemId) return;
-
-  try {
-    await db.query(
-      `INSERT INTO user_problem_status (user_id, problem_id, status, code)
-       VALUES (?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE
-        status = VALUES(status),
-        code = VALUES(code),
-        solved_on = CURRENT_TIMESTAMP`,
-      [userId, problemId, 'Solved', code]
-    );
-  } catch (err) {
-    console.error('Failed to save problem status:', err.sqlMessage || err);
-  }
-};
-
-const runPythonInDocker = async (filename) => {
-  const dockerArgs = [
-    'run',
-    '--rm',
-
-    '--network',
-    'none',
-
-    '--memory',
-    '128m',
-
-    '--cpus',
-    '0.5',
-
-    '--pids-limit',
-    '64',
-
-    '--read-only',
-
-    '--tmpfs',
-    '/tmp:rw,noexec,nosuid,size=64m',
-
-    '--cap-drop',
-    'ALL',
-
-    '--security-opt',
-    'no-new-privileges',
-
-    '-e',
-    'PYTHONDONTWRITEBYTECODE=1',
-
-    '-v',
-    `${TEMP_DIR}:/app:ro`,
-
-    'py-runner',
-    'python3',
-    `/app/${filename}`,
-  ];
-
-  return execFileAsync('docker', dockerArgs, {
-    timeout: 10000,
-    maxBuffer: 1024 * 1024,
+    child.stdin.on('error', () => {   });
+    child.stdin.end(input);
   });
+
+const recordSolveInBackground = (userId, problemId, code) => {
+  (async () => {
+    const rows = await db.execute(
+      'SELECT starter_code_py FROM problem_starter_code WHERE problem_id = ?', [problemId]);
+    const starterCode = rows.length ? rows[0].starter_code_py : '';
+    await recordSolve({ userId, problemId, code, starterCode });
+  })().catch((err) => console.error('Failed to record typing sample:', err));
 };
+
+const killContainer = (name) =>
+  new Promise((resolve) => execFile('docker', ['kill', name], { windowsHide: true }, () => resolve()));
 
 const runCode = async (req, res) => {
-  const {
-    code,
-    language,
-    problem,
-    problemId,
-    userId,
+  const { code, language, problemId } = req.body;
+  const userId = req.session.user.id;
 
-    metrics,
+  if (language !== 'python') {
+    return res.status(400).json({ error: 'Unsupported language' });
+  }
+  if (typeof code !== 'string' || code.trim() === '') {
+    return res.status(400).json({ error: 'Missing code' });
+  }
+  if (code.length > MAX_CODE_LENGTH) {
+    return res.status(413).json({ error: 'Code is too long' });
+  }
+  if (!Number.isInteger(Number(problemId))) {
+    return res.status(400).json({ error: 'Missing problem ID' });
+  }
 
-    mouse_moves: bodyMouseMoves,
-    other_events: bodyOtherEvents,
-    typing_metrics: bodyTypingMetrics,
-    typing_sessions: bodyTypingSessions,
+  let problemRows;
+  try {
+    problemRows = await db.execute(
+      'SELECT id, problem, collects_biometrics, is_calibration FROM problems WHERE id = ?', [problemId]);
+  } catch (err) {
+    console.error('Error loading problem:', err);
+    return res.status(500).json({ error: 'Database error' });
+  }
+  if (problemRows.length === 0) {
+    return res.status(404).json({ error: 'Problem not found' });
+  }
 
-    screen_h: bodyScreenH,
-    screen_w: bodyScreenW,
+  let accessCtx;
+  try {
+    accessCtx = await loadAccessContext(userId);
+    const access = accessForProblem(accessCtx, problemRows[0]);
+    if (!access.allowed) {
+      return res.status(403).json({ error: 'Problem is locked', lockReason: access.reason });
+    }
+  } catch (err) {
+    console.error('Error checking problem access:', err);
+    return res.status(500).json({ error: 'Database error' });
+  }
 
-    biometrics_owner,
-    biometrics_challenge,
-  } = req.body;
+  const problem = problemRows[0].problem;
+  if (!PROBLEM_NAME_REGEX.test(problem)) {
+    return res.status(500).json({ error: 'Invalid problem configuration' });
+  }
 
-  const mouse_moves = metrics?.mouse_moves || bodyMouseMoves || [];
-  const other_events = metrics?.other_events || bodyOtherEvents || [];
-  const typing_metrics = metrics?.typing_metrics || bodyTypingMetrics || {};
-  const typing_sessions = metrics?.typing_sessions || bodyTypingSessions || [];
+  let tests;
+  try {
+    const raw = await fsp.readFile(path.join(TESTCASE_DIR, `${problem}.json`), 'utf8');
+    tests = JSON.parse(raw).tests;
+    if (!Array.isArray(tests) || tests.length === 0) throw new Error('No tests');
+  } catch (err) {
+    console.error(`Testcases for '${problem}' unavailable:`, err.message);
+    return res.status(404).json({ error: 'Testcases for this problem are not available' });
+  }
 
-  const screen_h = metrics?.screen_h || bodyScreenH || 0;
-  const screen_w = metrics?.screen_w || bodyScreenW || 0;
+  if (activeRuns >= MAX_CONCURRENT_RUNS) {
+    return res.status(503).json({ error: 'Runner is busy, try again in a moment' });
+  }
+  activeRuns += 1;
 
-  const bio_owner = userId || biometrics_owner;
-  const bio_challenge = problemId || biometrics_challenge;
-
-  let filepath = null;
+  const runId = crypto.randomBytes(8).toString('hex');
+  const containerName = `sbc-run-${runId}`;
+  const nonce = `@@SBC-${crypto.randomBytes(12).toString('hex')}@@`;
 
   try {
-    ensureTempDir();
+    const input = JSON.stringify({ source: code, inputs: tests.map(t => t.input) });
 
-    if (!code || typeof code !== 'string') {
-      return res.status(400).json({ error: 'Missing code' });
+    const { err, stdout } = await runDocker([
+      'run', '--rm', '-i',
+      '--name', containerName,
+      '--network', 'none',
+      '--memory', '128m', '--memory-swap', '128m',
+      '--cpus', '0.5',
+      '--pids-limit', '64',
+      '--read-only',
+      '--tmpfs', '/tmp:rw,size=16m',
+      '--user', '65534:65534',
+      '--cap-drop', 'ALL',
+      '--security-opt', 'no-new-privileges',
+      DOCKER_IMAGE,
+      'python3', '-I', '-c', HARNESS, nonce, problem, String(PER_TEST_TIMEOUT_S),
+    ], input, RUN_TIMEOUT_MS);
+
+    const line = stdout.split('\n').reverse().find(l => l.startsWith(nonce));
+    let raw = null;
+    if (line) {
+      try { raw = JSON.parse(line.slice(nonce.length)); } catch { raw = null; }
     }
 
-    if (language !== 'python') {
-      return res.status(400).json({ error: 'Unsupported language' });
+    if (!raw) {
+      if (err && err.killed) await killContainer(containerName);
+      const reason = err && err.killed ? 'Time limit exceeded' : 'Execution failed (memory limit or crash)';
+      if (err && !err.killed) console.error('Runner failed:', err.message);
+      raw = tests.map(() => ({ ok: false, error: reason }));
     }
 
-    if (!problem) {
-      return res.status(400).json({ error: 'Missing problem name' });
-    }
-
-    if (!isValidProblemFunctionName(problem)) {
-      return res.status(400).json({ error: 'Invalid problem function name' });
-    }
-
-    await saveBiometrics({
-      otherEvents: [
-        ...other_events,
-        {
-          type: 'typing_summary',
-          typing_metrics,
-          typing_sessions_count: Array.isArray(typing_sessions)
-            ? typing_sessions.length
-            : 0,
-        },
-      ],
-      mouseMoves: mouse_moves,
-      screenH: screen_h,
-      screenW: screen_w,
-      owner: bio_owner,
-      challenge: bio_challenge,
+    const results = tests.map((test, i) => {
+      const r = raw[i] || { ok: false, error: 'No result' };
+      const expected = String(test.expected).trim();
+      const output = r.ok ? String(r.output).trim() : r.error;
+      return {
+        input: test.input,
+        expected,
+        output,
+        stdout: r.stdout || '',
+        passed: r.ok && output === expected,
+      };
     });
 
-    const testcaseFile = path.join(TESTCASE_DIR, `${problem}.json`);
-
-    if (!fs.existsSync(testcaseFile)) {
-      return res.status(404).json({
-        error: `Testcases for problem '${problem}' not found.`,
-      });
-    }
-
-    let testData;
-
-    try {
-      testData = JSON.parse(fs.readFileSync(testcaseFile, 'utf8'));
-    } catch (err) {
-      console.error('Invalid testcase JSON:', err);
-
-      return res.status(500).json({
-        error: `Invalid testcase file for problem '${problem}'.`,
-      });
-    }
-
-    const tests = Array.isArray(testData.tests) ? testData.tests : [];
-
-    if (tests.length === 0) {
-      return res.status(500).json({
-        error: `No testcases found for problem '${problem}'.`,
-      });
-    }
-
-    const results = [];
-    const uniqueId = `${Date.now()}-${Math.random()
-      .toString(36)
-      .slice(2, 8)}`;
-
-    const filename = `temp-${uniqueId}.py`;
-    filepath = path.join(TEMP_DIR, filename);
-
-    for (const test of tests) {
-      const input = test.input;
-      const expected = formatValueForDisplay(test.expected);
-
-      const codeWithInput = buildPythonTestFile({
-        code,
-        functionName: problem,
-        input,
-        expected: test.expected,
-      });
-
-      fs.writeFileSync(filepath, codeWithInput, 'utf8');
-
-      try {
-        const { stdout, stderr } = await runPythonInDocker(filename);
-        const parsed = parseDockerResult({ stdout, stderr });
-
-        results.push({
-          input,
-          expected,
-          output: parsed.output,
-          passed: parsed.passed,
-        });
-      } catch (err) {
-        const output =
-          err.stderr?.trim() ||
-          err.stdout?.trim() ||
-          err.message ||
-          'Execution failed';
-
-        results.push({
-          input,
-          expected,
-          output,
-          passed: false,
-        });
-
-        break;
-      }
-    }
-
-    const passedAll = results.every((result) => result.passed);
-
-    const anomaly = analyzeSubmission({
-      code,
-      typingMetrics: typing_metrics,
-      otherEvents: other_events || [],
-    });
-
-    await saveFlaggedSubmission({
-      userId: userId || null,
-      problemId: problemId || null,
-      language,
-      code,
-      anomaly,
-      typingMetrics: {
-        ...typing_metrics,
-        typing_sessions_count: Array.isArray(typing_sessions)
-          ? typing_sessions.length
-          : 0,
-      },
-    });
+    const passedAll = results.every(r => r.passed);
 
     if (passedAll) {
-      await saveSolvedStatus({
-        userId,
-        problemId,
-        code,
-      });
+      try {
+        await db.execute(
+          `INSERT INTO user_problem_status (user_id, problem_id, status, code)
+           VALUES (?, ?, 'Solved', ?)
+           ON DUPLICATE KEY UPDATE status = 'Solved', code = VALUES(code)`,
+          [userId, problemId, code]
+        );
+      } catch (insertErr) {
+        console.error('Failed to save problem status:', insertErr);
+      }
+      recordSolveInBackground(userId, Number(problemId), code);
     }
 
-    return res.json({
-      passedAll,
-      results,
-      anomaly: {
-        flagged: anomaly.flagged,
-        score: anomaly.score,
-      },
-    });
+    const calibrationPending = passedAll && Boolean(problemRows[0].is_calibration)
+      && accessCtx.consent && !accessCtx.isAdmin;
+    return res.json({ passedAll, results, calibrationPending });
   } catch (err) {
     console.error('Error during execution:', err);
-
-    return res.status(500).json({
-      error: 'Execution failed',
-      details: err.message,
-    });
+    return res.status(500).json({ error: 'Execution failed' });
   } finally {
-    if (filepath && fs.existsSync(filepath)) {
-      try {
-        fs.unlinkSync(filepath);
-      } catch (cleanupErr) {
-        console.error('Failed to remove temp file:', cleanupErr);
-      }
-    }
+    activeRuns -= 1;
   }
 };
 

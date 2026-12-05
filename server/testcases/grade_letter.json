@@ -1,0 +1,12 @@
+{
+  "name": "grade_letter",
+  "tests": [
+    { "input": 95, "expected": "A" },
+    { "input": 90, "expected": "A" },
+    { "input": 85, "expected": "B" },
+    { "input": 70, "expected": "C" },
+    { "input": 61, "expected": "D" },
+    { "input": 59, "expected": "F" },
+    { "input": 0, "expected": "F" }
+  ]
+}

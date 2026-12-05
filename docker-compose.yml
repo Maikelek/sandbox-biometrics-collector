@@ -1,0 +1,69 @@
+name: sbc
+
+services:
+  db:
+    image: mariadb:11.4
+    environment:
+      MARIADB_DATABASE: sbc
+      MARIADB_USER: sbc
+      MARIADB_PASSWORD: ${SBC_DB_PASSWORD:-sbc_local_dev}
+      MARIADB_RANDOM_ROOT_PASSWORD: "yes"
+    volumes:
+      - db-data:/var/lib/mysql
+      - ./sandbox_biometrics_collector.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ./docker/db/02_seed.sql:/docker-entrypoint-initdb.d/02_seed.sql:ro
+      - ./docker/db/03_typing_demo.sql:/docker-entrypoint-initdb.d/03_typing_demo.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  runner:
+    build:
+      context: ./server
+      dockerfile: Dockerfile.py
+    image: py-runner
+    entrypoint: ["true"]
+    restart: "no"
+
+  server:
+    build: ./server
+    env_file:
+      - path: ./server/.env
+        required: false
+    environment:
+      PORT: 1234
+      HOST: db
+      DEV: sbc
+      PASSWORD: ${SBC_DB_PASSWORD:-sbc_local_dev}
+      DATABASE: sbc
+      SESSION_SECRET: ${SBC_SESSION_SECRET:-local-docker-session-secret-change-me}
+      CLIENT_ORIGIN: http://localhost:3000
+      COOKIE_SECURE: "false"
+      RUNNER_IMAGE: py-runner
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./server/testcases:/app/testcases
+    ports:
+      - "1234:1234"
+    depends_on:
+      db:
+        condition: service_healthy
+      runner:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  client:
+    build:
+      context: ./client
+      args:
+        REACT_APP_API_URL: http://localhost:1234
+    ports:
+      - "3000:80"
+    depends_on:
+      - server
+    restart: unless-stopped
+
+volumes:
+  db-data:

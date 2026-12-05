@@ -1,5 +1,5 @@
 {
-    "watch": ["controllers", "routes", "app.js", "db.js", "mailer.js"],
+    "watch": ["controllers", "routes", "middleware", "app.js", "db.js", "mailer.js", "security.js"],
     "ignore": [
       "testcases/*",
       "testcases/**",

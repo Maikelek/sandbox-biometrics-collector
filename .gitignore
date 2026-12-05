@@ -1,5 +1,0 @@
-server/node_modules
-server/.env
-server/temp/*
-
-client/node_modules

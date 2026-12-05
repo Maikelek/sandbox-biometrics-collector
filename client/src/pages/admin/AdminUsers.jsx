@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import {
   Box,
   Typography,
@@ -10,6 +10,8 @@ import {
   Chip,
   IconButton,
   Paper,
+  TableContainer,
+  Avatar,
   CircularProgress,
   Pagination,
   Stack,
@@ -22,106 +24,159 @@ import {
   Button,
   useMediaQuery,
   useTheme,
-  Tooltip,
-  Divider,
 } from '@mui/material';
-import { alpha } from '@mui/material/styles';
-import {
-  Edit,
-  Delete,
-  Person,
-  VerifiedUser,
-  Assessment,
-  Add,
-  Refresh,
-  People,
-} from '@mui/icons-material';
+import { Edit, Delete, Person, VerifiedUser, People, PersonAdd, PersonSearch } from '@mui/icons-material';
 import { useTranslation } from 'react-i18next';
-import axios from 'axios';
+import api from '../../api';
 import { useNavigate } from 'react-router-dom';
+import AdminLayout from '../../components/AdminLayout';
+import PageHeader from '../../components/PageHeader';
+import EmptyState from '../../components/EmptyState';
 
-import AdminSidebar from '../../components/AdminSidebar';
+const UserAvatar = ({ name }) => (
+  <Avatar sx={{ width: 32, height: 32, fontSize: '0.875rem', bgcolor: 'action.selected', color: 'primary.main' }}>
+    {name?.charAt(0).toUpperCase() || 'U'}
+  </Avatar>
+);
 
-const limit = 8;
+const RoleChip = ({ role }) => {
+  const { t } = useTranslation();
+  return (
+    <Chip
+      label={t(`${role}`)}
+      icon={role === 'admin' ? <VerifiedUser fontSize="small" /> : <Person fontSize="small" />}
+      color={role === 'admin' ? 'secondary' : 'default'}
+      variant="outlined"
+      size="small"
+    />
+  );
+};
+
+const MobileUserList = ({ users, handleEdit, handleDelete }) => {
+  const { t } = useTranslation();
+  return (
+    <Stack spacing={2}>
+      {users.map((user) => (
+        <Paper key={user.id} variant="outlined" sx={{ p: 2 }}>
+          <Box display="flex" justifyContent="space-between" alignItems="center" gap={1}>
+            <Box display="flex" alignItems="center" gap={1.5} minWidth={0}>
+              <UserAvatar name={user.name} />
+              <Typography variant="subtitle1" fontWeight={600} noWrap>
+                {user.name}
+              </Typography>
+            </Box>
+            <RoleChip role={user.role} />
+          </Box>
+          <Box display="flex" justifyContent="flex-end" mt={1.5} pt={1} sx={{ borderTop: 1, borderColor: 'divider' }}>
+            <IconButton
+              aria-label={`${t('admin.users.edit')}: ${user.name}`}
+              color="primary"
+              onClick={() => handleEdit(user.id)}
+            >
+              <Edit />
+            </IconButton>
+            <IconButton
+              aria-label={`${t('delete')}: ${user.name}`}
+              color="error"
+              onClick={() => handleDelete(user)}
+            >
+              <Delete />
+            </IconButton>
+          </Box>
+        </Paper>
+      ))}
+    </Stack>
+  );
+};
+
+const DesktopUserTable = ({ users, handleEdit, handleDelete }) => {
+  const { t } = useTranslation();
+  return (
+    <TableContainer component={Paper} variant="outlined">
+      <Table sx={{ minWidth: 650 }}>
+        <TableHead>
+          <TableRow>
+            <TableCell sx={{ width: 72 }}>#</TableCell>
+            <TableCell>{t('admin.users.name')}</TableCell>
+            <TableCell>{t('role')}</TableCell>
+            <TableCell align="right">{t('problems.actions')}</TableCell>
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {users.map((user) => (
+            <TableRow key={user.id} hover>
+              <TableCell sx={{ color: 'text.secondary' }}>{user.id}</TableCell>
+              <TableCell>
+                <Box display="flex" alignItems="center" gap={1.5}>
+                  <UserAvatar name={user.name} />
+                  <Typography variant="body2" fontWeight={500}>{user.name}</Typography>
+                </Box>
+              </TableCell>
+              <TableCell>
+                <RoleChip role={user.role} />
+              </TableCell>
+              <TableCell align="right">
+                <IconButton
+                  aria-label={`${t('admin.users.edit')}: ${user.name}`}
+                  color="primary"
+                  onClick={() => handleEdit(user.id)}
+                >
+                  <Edit />
+                </IconButton>
+                <IconButton
+                  aria-label={`${t('delete')}: ${user.name}`}
+                  color="error"
+                  onClick={() => handleDelete(user)}
+                >
+                  <Delete />
+                </IconButton>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </TableContainer>
+  );
+};
 
 const AdminUsers = () => {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const theme = useTheme();
-
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
-  const isDarkMode = theme.palette.mode === 'dark';
 
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
-
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [selectedUser, setSelectedUser] = useState(null);
   const [snackbarOpen, setSnackbarOpen] = useState(false);
-
-  const apiBase = useMemo(() => {
-    return window.location.hostname === 'localhost'
-      ? 'http://localhost:1234'
-      : '/api';
-  }, []);
-
-  const cardSx = {
-    borderRadius: 2.5,
-    backgroundColor: isDarkMode ? '#171a22' : '#ffffff',
-    border: `1px solid ${isDarkMode ? alpha('#ffffff', 0.1) : '#e5e7eb'}`,
-    boxShadow: 'none',
-  };
-
-  const normalizeUser = (user) => {
-    const id = user.id || user.user_id;
-    const name = user.name || user.user_name || '—';
-    const isAdmin = user.isAdmin ?? user.user_isAdmin ?? 0;
-
-    return {
-      ...user,
-      id,
-      name,
-      isAdmin,
-      role: Number(isAdmin) === 1 ? 'admin' : 'user',
-    };
-  };
+  const [errorMessage, setErrorMessage] = useState('');
+  const limit = 8;
 
   const fetchUsers = useCallback(() => {
     setLoading(true);
-    setError('');
-
-    axios
-      .get(`${apiBase}/admin/users`, {
-        withCredentials: true,
-        params: {
-          page,
-          limit,
-        },
+    api
+      .get(`/admin/users?page=${page}`, {
+        params: { limit },
       })
       .then((res) => {
-        const { users: loadedUsers = [], total = 0 } = res.data;
-
-        const mappedUsers = loadedUsers.map(normalizeUser);
-
+        const { users, total } = res.data;
+        const mappedUsers = users.map((user) => ({
+          ...user,
+          role: user.isAdmin ? 'admin' : 'user',
+        }));
         setUsers(mappedUsers);
-        setTotalPages(Math.max(Math.ceil((total || 0) / limit), 1));
+        setTotalPages(Math.ceil(total / limit));
+        setLoading(false);
       })
       .catch((err) => {
         console.error('Error fetching users:', err);
-        setError(
-          t('admin.users.loadError', {
-            defaultValue: 'Nepodarilo sa načítať používateľov.',
-          })
-        );
-      })
-      .finally(() => {
+        setErrorMessage('admin.loadError');
         setLoading(false);
       });
-  }, [apiBase, page, t]);
+  }, [page]);
 
   useEffect(() => {
     fetchUsers();
@@ -135,10 +190,6 @@ const AdminUsers = () => {
     navigate(`/admin/user/${userId}`);
   };
 
-  const handleViewBiometrics = (userId) => {
-    navigate(`/admin/user/${userId}/biometrics`);
-  };
-
   const handleAddUser = () => {
     navigate('/admin/user/add');
   };
@@ -148,361 +199,114 @@ const AdminUsers = () => {
     setDeleteDialogOpen(true);
   };
 
-  const handleCloseDeleteDialog = () => {
-    setDeleteDialogOpen(false);
-    setSelectedUser(null);
-  };
-
   const confirmDelete = () => {
-    if (!selectedUser) return;
-
-    axios
-      .delete(`${apiBase}/admin/users`, {
-        withCredentials: true,
-        data: {
-          id: selectedUser.id,
-        },
+    api
+      .delete(`/admin/users`, {
+        data: { id: selectedUser.id },
       })
       .then(() => {
         setSnackbarOpen(true);
         setDeleteDialogOpen(false);
-        setSelectedUser(null);
         fetchUsers();
       })
       .catch((err) => {
         console.error('Error deleting user:', err);
-        setError(
-          t('admin.users.deleteError', {
-            defaultValue: 'Nepodarilo sa vymazať používateľa.',
-          })
-        );
+        setErrorMessage('admin.deleteError');
         setDeleteDialogOpen(false);
       });
   };
 
-  const RoleChip = ({ role }) => (
-    <Chip
-      label={t(role)}
-      icon={
-        role === 'admin' ? (
-          <VerifiedUser fontSize="small" />
-        ) : (
-          <Person fontSize="small" />
-        )
-      }
-      color={role === 'admin' ? 'error' : 'primary'}
-      variant="outlined"
-      size="small"
-      sx={{ fontWeight: 700 }}
-    />
-  );
-
-  const Actions = ({ user }) => (
-    <Stack direction="row" spacing={0.5} justifyContent="flex-end">
-      <Tooltip title={t('admin.users.viewBiometrics')}>
-        <IconButton
-          aria-label="biometrics"
-          color="info"
-          onClick={() => handleViewBiometrics(user.id)}
-        >
-          <Assessment />
-        </IconButton>
-      </Tooltip>
-
-      <Tooltip title={t('admin.users.edit')}>
-        <IconButton
-          aria-label="edit"
-          color="primary"
-          onClick={() => handleEdit(user.id)}
-        >
-          <Edit />
-        </IconButton>
-      </Tooltip>
-
-      <Tooltip title={t('admin.users.delete')}>
-        <IconButton
-          aria-label="delete"
-          color="error"
-          onClick={() => handleDelete(user)}
-        >
-          <Delete />
-        </IconButton>
-      </Tooltip>
-    </Stack>
-  );
-
-  const MobileUserList = () => (
-    <Stack spacing={2}>
-      {users.map((user) => (
-        <Paper key={user.id} elevation={0} sx={{ ...cardSx, p: 2 }}>
-          <Stack direction="row" justifyContent="space-between" spacing={2}>
-            <Box>
-              <Typography variant="h6" sx={{ fontWeight: 750 }}>
-                {user.name}
-              </Typography>
-
-              <Typography variant="caption" color="text.secondary">
-                ID: {user.id}
-              </Typography>
-            </Box>
-
-            <RoleChip role={user.role} />
-          </Stack>
-
-          <Divider sx={{ my: 1.5 }} />
-
-          <Actions user={user} />
-        </Paper>
-      ))}
-    </Stack>
-  );
-
-  const DesktopUserTable = () => (
-    <Paper elevation={0} sx={{ ...cardSx, overflowX: 'auto', width: '100%' }}>
-      <Table sx={{ minWidth: 650 }}>
-        <TableHead>
-          <TableRow>
-            <TableCell>#</TableCell>
-            <TableCell>{t('admin.users.name')}</TableCell>
-            <TableCell>{t('role')}</TableCell>
-            <TableCell align="right">{t('problems.actions')}</TableCell>
-          </TableRow>
-        </TableHead>
-
-        <TableBody>
-          {users.map((user) => (
-            <TableRow key={user.id} hover>
-              <TableCell>
-                <Typography variant="body2" color="text.secondary">
-                  {user.id}
-                </Typography>
-              </TableCell>
-
-              <TableCell>
-                <Typography sx={{ fontWeight: 700 }}>
-                  {user.name}
-                </Typography>
-              </TableCell>
-
-              <TableCell>
-                <RoleChip role={user.role} />
-              </TableCell>
-
-              <TableCell align="right">
-                <Actions user={user} />
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </Paper>
-  );
-
   return (
-    <>
-      <AdminSidebar />
-
-      <Box
-        component="main"
-        sx={{
-          ml: { xs: 0, md: '240px' },
-          minHeight: '100vh',
-          backgroundColor: isDarkMode ? '#0f1117' : '#f6f7fb',
-          px: { xs: 2, sm: 3, md: 4 },
-          py: 3,
-          pt: isMobile ? '76px' : 4,
-        }}
-      >
-        <Box sx={{ width: '100%', maxWidth: 1100, mx: 'auto' }}>
-          <Stack
-            direction={{ xs: 'column', sm: 'row' }}
-            justifyContent="space-between"
-            alignItems={{ xs: 'stretch', sm: 'flex-start' }}
-            spacing={2}
-            sx={{ mb: 3 }}
-          >
-            <Box>
-              <Typography
-                variant="h4"
-                sx={{
-                  fontWeight: 750,
-                  letterSpacing: '-0.035em',
-                  color: isDarkMode ? '#fff' : '#111827',
-                  textAlign: { xs: 'center', sm: 'left' },
-                }}
-              >
-                {t('admin.users.title')}
-              </Typography>
-
-              <Typography
-                variant="body2"
-                color="text.secondary"
-                sx={{ mt: 0.5, textAlign: { xs: 'center', sm: 'left' } }}
-              >
-                {t('admin.users.subtitle', {
-                  defaultValue: 'Správa používateľov a ich rolí.',
-                })}
-              </Typography>
-            </Box>
-
-            <Stack
-              direction="row"
-              spacing={1}
-              justifyContent={{ xs: 'center', sm: 'flex-end' }}
+    <AdminLayout>
+        <PageHeader
+          icon={<People />}
+          title={t('admin.users.title')}
+          action={
+            <Button
+              variant="contained"
+              color="primary"
+              startIcon={<PersonAdd />}
+              onClick={handleAddUser}
             >
-              <Button
-                variant="outlined"
-                startIcon={<Refresh />}
-                onClick={fetchUsers}
-                disabled={loading}
-                sx={{
-                  borderRadius: 2,
-                  textTransform: 'none',
-                  fontWeight: 650,
-                }}
-              >
-                {t('admin.dashboard.refresh', {
-                  defaultValue: 'Obnoviť',
-                })}
-              </Button>
+              {t('admin.users.addUser')}
+            </Button>
+          }
+        />
 
-              <Button
-                variant="contained"
-                startIcon={<Add />}
-                onClick={handleAddUser}
-                sx={{
-                  borderRadius: 2,
-                  textTransform: 'none',
-                  fontWeight: 650,
-                }}
-              >
-                {t('admin.users.addUser')}
-              </Button>
+        {loading ? (
+          <Box display="flex" justifyContent="center" py={8}>
+            <CircularProgress />
+          </Box>
+        ) : (
+          <>
+            {users.length === 0
+              ? <EmptyState icon={<PersonSearch />} title={t('admin.users.empty')} />
+              : isMobile ? <MobileUserList users={users} handleEdit={handleEdit} handleDelete={handleDelete} /> : <DesktopUserTable users={users} handleEdit={handleEdit} handleDelete={handleDelete} />}
+
+            {totalPages > 1 && (
+            <Stack spacing={2} sx={{ mt: 4 }} alignItems="center">
+              <Pagination
+                count={totalPages}
+                page={page}
+                onChange={handlePageChange}
+                color="primary"
+                showFirstButton
+                showLastButton
+                size={isMobile ? 'small' : 'medium'}
+              />
             </Stack>
-          </Stack>
+            )}
+          </>
+        )}
 
-          {error && (
-            <Alert severity="error" sx={{ mb: 3, borderRadius: 2 }}>
-              {error}
-            </Alert>
-          )}
+        <Dialog
+          open={deleteDialogOpen}
+          onClose={() => setDeleteDialogOpen(false)}
+        >
+          <DialogTitle>{t('admin.users.confirmDeleteTitle')}</DialogTitle>
+          <DialogContent>
+            <Typography>
+              {t('admin.users.confirmDeleteMessage', {
+                name: selectedUser?.name,
+              })}
+            </Typography>
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={() => setDeleteDialogOpen(false)}>
+              {t('cancel')}
+            </Button>
+            <Button onClick={confirmDelete} color="error" variant="contained">
+              {t('delete')}
+            </Button>
+          </DialogActions>
+        </Dialog>
 
-          {loading ? (
-            <Box
-              display="flex"
-              justifyContent="center"
-              alignItems="center"
-              minHeight="50vh"
-            >
-              <CircularProgress />
-            </Box>
-          ) : users.length === 0 ? (
-            <Paper elevation={0} sx={{ ...cardSx, p: 4, textAlign: 'center' }}>
-              <People sx={{ fontSize: 42, color: 'text.secondary', mb: 1 }} />
+        <Snackbar
+          open={Boolean(errorMessage)}
+          autoHideDuration={6000}
+          onClose={() => setErrorMessage('')}
+          anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+        >
+          <Alert onClose={() => setErrorMessage('')} severity="error" sx={{ width: '100%' }}>
+            {errorMessage && t(errorMessage)}
+          </Alert>
+        </Snackbar>
 
-              <Typography variant="h6" sx={{ fontWeight: 700 }}>
-                {t('admin.users.emptyTitle', {
-                  defaultValue: 'Zatiaľ tu nie sú žiadni používatelia',
-                })}
-              </Typography>
-
-              <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-                {t('admin.users.emptyText', {
-                  defaultValue:
-                    'Po vytvorení používateľov sa zobrazia v tomto zozname.',
-                })}
-              </Typography>
-
-              <Button
-                variant="contained"
-                startIcon={<Add />}
-                onClick={handleAddUser}
-                sx={{
-                  borderRadius: 2,
-                  textTransform: 'none',
-                  fontWeight: 650,
-                }}
-              >
-                {t('admin.users.addUser')}
-              </Button>
-            </Paper>
-          ) : (
-            <>
-              {isMobile ? <MobileUserList /> : <DesktopUserTable />}
-
-              <Stack spacing={2} sx={{ mt: 3 }} alignItems="center">
-                <Pagination
-                  count={totalPages}
-                  page={page}
-                  onChange={handlePageChange}
-                  color="primary"
-                  showFirstButton
-                  showLastButton
-                  size={isMobile ? 'small' : 'medium'}
-                />
-              </Stack>
-            </>
-          )}
-
-          <Dialog
-            open={deleteDialogOpen}
-            onClose={handleCloseDeleteDialog}
-            maxWidth="xs"
-            fullWidth
-            PaperProps={{
-              sx: {
-                borderRadius: 3,
-              },
-            }}
-          >
-            <DialogTitle sx={{ fontWeight: 750 }}>
-              {t('admin.users.confirmDeleteTitle')}
-            </DialogTitle>
-
-            <DialogContent>
-              <Typography>
-                {t('admin.users.confirmDeleteMessage', {
-                  name: selectedUser?.name,
-                })}
-              </Typography>
-            </DialogContent>
-
-            <DialogActions sx={{ px: 3, pb: 3 }}>
-              <Button
-                onClick={handleCloseDeleteDialog}
-                sx={{ textTransform: 'none', fontWeight: 650 }}
-              >
-                {t('cancel')}
-              </Button>
-
-              <Button
-                onClick={confirmDelete}
-                color="error"
-                variant="contained"
-                sx={{ textTransform: 'none', fontWeight: 650 }}
-              >
-                {t('delete')}
-              </Button>
-            </DialogActions>
-          </Dialog>
-
-          <Snackbar
-            open={snackbarOpen}
-            autoHideDuration={4000}
+        <Snackbar
+          open={snackbarOpen}
+          autoHideDuration={4000}
+          onClose={() => setSnackbarOpen(false)}
+          anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+        >
+          <Alert
             onClose={() => setSnackbarOpen(false)}
-            anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+            severity="success"
+            sx={{ width: '100%' }}
           >
-            <Alert
-              onClose={() => setSnackbarOpen(false)}
-              severity="success"
-              sx={{ width: '100%' }}
-            >
-              {t('admin.users.deletedSuccess')}
-            </Alert>
-          </Snackbar>
-        </Box>
-      </Box>
-    </>
+            {t('admin.users.deletedSuccess')}
+          </Alert>
+        </Snackbar>
+    </AdminLayout>
   );
 };
 
